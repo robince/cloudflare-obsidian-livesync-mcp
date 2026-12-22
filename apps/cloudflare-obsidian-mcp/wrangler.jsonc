@@ -35,6 +35,13 @@
     "GITHUB_ALLOWED_USER_IDS": "",
     "GITHUB_CLIENT_ID": ""
   },
+  "ratelimits": [
+    {
+      "name": "OAUTH_RATE_LIMITER",
+      "namespace_id": "417303",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1
@@ -42,6 +49,13 @@
   "env": {
     "dev": {
       "name": "obsidian-mcp-dev",
+      "ratelimits": [
+        {
+          "name": "OAUTH_RATE_LIMITER",
+          "namespace_id": "417304",
+          "simple": { "limit": 10, "period": 60 }
+        }
+      ],
       "vars": {
         "VAULT_DATABASE": "replace-me",
         "MCP_PUBLIC_BASE_URL": "https://replace-me.example.com",

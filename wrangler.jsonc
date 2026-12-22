@@ -39,6 +39,13 @@
     "BACKUP_WEEKLY": "8",
     "BACKUP_MONTHLY": "24"
   },
+  "ratelimits": [
+    {
+      "name": "AUTH_RATE_LIMITER",
+      "namespace_id": "417301",
+      "simple": { "limit": 20, "period": 60 }
+    }
+  ],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1
@@ -46,6 +53,13 @@
   "env": {
     "dev": {
       "name": "obsidian-sync-dev",
+      "ratelimits": [
+        {
+          "name": "AUTH_RATE_LIMITER",
+          "namespace_id": "417302",
+          "simple": { "limit": 20, "period": 60 }
+        }
+      ],
       "vars": {
         "COUCHDB_USERNAME": "admin",
         "CORS_ORIGINS": "app://obsidian.md,capacitor://localhost,http://localhost",

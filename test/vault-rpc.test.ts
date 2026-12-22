@@ -69,6 +69,73 @@ describe('vault RPC', () => {
     expect(mismatched).toMatchObject({ ok: false, error: { code: 'invalid_input' } });
   });
 
+  it('pages through emoji and full-width names without skipping files', async () => {
+    const { stub } = await seededVault('cursor-order');
+    const paths = ['order/plain.md', 'order/\uFF21.md', 'order/\uFF22.md', 'order/\u{1F600}.md', 'order/\u{1F601}.md'];
+    for (const path of paths) {
+      expect((await stub.createVaultFile(rpcRequest({ path, content: 'x' }))).ok).toBe(true);
+    }
+    const listed: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await stub.listVaultFiles(rpcRequest({ prefix: 'order/', limit: 1, cursor }));
+      if (!page.ok) throw new Error(page.error.message);
+      listed.push(...page.data.files.map((file) => file.path));
+      cursor = page.data.cursor;
+    } while (cursor && listed.length <= paths.length);
+    expect(listed).toEqual(paths);
+  });
+
+  it('lists, reads, edits and searches uppercase Markdown extensions', async () => {
+    const { stub } = await seededVault('uppercase');
+    const path = 'notes/UPPER.MD';
+    const created = await stub.createVaultFile(rpcRequest({ path, content: 'quillfeather' }));
+    if (!created.ok) throw new Error(created.error.message);
+    await expect(stub.searchVaultFiles(rpcRequest({ query: 'quillfeather' }))).resolves
+      .toMatchObject({ ok: true, data: { results: [{ path }] } });
+    await expect(stub.readVaultFile(rpcRequest({ path }))).resolves
+      .toMatchObject({ ok: true, data: { content: 'quillfeather' } });
+    const listed = await stub.listVaultFiles(rpcRequest({ prefix: 'notes/' }));
+    expect(listed.ok && listed.data.files.some((file) => file.path === path)).toBe(true);
+    await expect(stub.appendVaultFile(rpcRequest({ path, content: '!', expectedRevision: created.data.revision })))
+      .resolves.toMatchObject({ ok: true });
+  });
+
+  it('rejects oversized replaceAll patches before building the result', async () => {
+    const { stub } = await seededVault('patch-size');
+    const path = 'large.md';
+    const created = await stub.createVaultFile(rpcRequest({ path, content: 'a'.repeat(400_000) }));
+    if (!created.ok) throw new Error(created.error.message);
+    // The joined string would exceed V8's maximum length, so reaching the join
+    // would report an internal error rather than too_large.
+    await expect(stub.patchVaultFile(rpcRequest({
+      path, oldText: 'a', newText: 'b'.repeat(64_000), replaceAll: true, expectedRevision: created.data.revision,
+    }))).resolves.toMatchObject({ ok: false, error: { code: 'too_large' } });
+    await expect(stub.patchVaultFile(rpcRequest({
+      path, oldText: 'aa', newText: 'é', replaceAll: true, expectedRevision: created.data.revision,
+    }))).resolves.toMatchObject({ ok: true, data: { replacements: 200_000 } });
+  });
+
+  it('removes indexed note text when the database is deleted', async () => {
+    const { name, stub } = await seededVault('delete-index');
+    await stub.createVaultFile(rpcRequest({ path: 'secret.md', content: 'zebraquartz' }));
+    await expect(stub.searchVaultFiles(rpcRequest({ query: 'zebraquartz' }))).resolves
+      .toMatchObject({ ok: true, data: { results: [{ path: 'secret.md' }] } });
+    const remove = () => stub.fetch(new Request('https://vault.test/', {
+      method: 'DELETE', headers: { 'x-pouchdb-database': name },
+    }));
+    const searchTables = () => runInDurableObject(stub, (instance: PouchDatabase) => instance['ctx'].storage.sql
+      .exec("SELECT name FROM sqlite_master WHERE name LIKE 'livesync_search%'").toArray());
+    expect((await remove()).status).toBe(200);
+    expect(await searchTables()).toEqual([]);
+    // Databases deleted before this cleanup existed can be deleted again.
+    await runInDurableObject(stub, (instance: PouchDatabase) => {
+      instance['ctx'].storage.sql.exec('CREATE TABLE livesync_search_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    });
+    expect((await remove()).status).toBe(404);
+    expect(await searchTables()).toEqual([]);
+  });
+
   it('builds and reuses a derived Unicode FTS index with literal path scoping', async () => {
     const { stub } = await seededVault('search');
     const first = await stub.searchVaultFiles(rpcRequest({ query: 'naive', pathPrefix: 'notes/' }));

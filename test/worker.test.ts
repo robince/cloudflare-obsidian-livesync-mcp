@@ -1,3 +1,4 @@
+import { clientRateLimitKey } from '@cloudflare-obsidian-livesync/contracts';
 import { env } from 'cloudflare:workers';
 import { SELF, reset } from 'cloudflare:test';
 import PouchDB from 'pouchdb-core';
@@ -6,6 +7,9 @@ import find from 'pouchdb-find';
 import mapreduce from 'pouchdb-mapreduce';
 import replication from 'pouchdb-replication';
 import { afterEach, describe, expect, it } from 'vitest';
+
+import { authenticate } from '../src/auth';
+import type { AppEnv } from '../src/types';
 
 PouchDB.plugin(HttpPouch).plugin(find).plugin(mapreduce).plugin(replication);
 
@@ -41,7 +45,79 @@ async function couchFetch(path: string, init: RequestInit = {}): Promise<Respons
   return SELF.fetch(new Request(`https://pouch.test${path}`, { ...init, headers }));
 }
 
+function signIn(encodedCredentials: string, ip: string): Request {
+  return new Request('https://pouch.test/', {
+    headers: { authorization: `Basic ${encodedCredentials}`, 'cf-connecting-ip': ip },
+  });
+}
+
+describe('authentication', () => {
+  const secret = 'pässwörd';
+  const authEnv = { COUCHDB_USERNAME: 'admin', COUCHDB_PASSWORD: secret } as unknown as AppEnv;
+
+  it('accepts non-ASCII passwords encoded as UTF-8 or Latin-1', async () => {
+    const utf8 = btoa(String.fromCharCode(...new TextEncoder().encode(`admin:${secret}`)));
+    expect(await authenticate(signIn(utf8, '192.0.2.1'), authEnv)).toBeUndefined();
+    expect(await authenticate(signIn(btoa(`admin:${secret}`), '192.0.2.1'), authEnv)).toBeUndefined();
+    expect((await authenticate(signIn(btoa('admin:passwörd'), '192.0.2.1'), authEnv))?.status).toBe(401);
+  });
+
+  it('blocks a client after repeated failures without counting valid or anonymous requests', async () => {
+    const attacker = '192.0.2.10';
+    for (let index = 0; index < 30; index++) {
+      expect((await SELF.fetch(signIn(btoa(`${username}:${password}`), attacker))).status).toBe(200);
+      expect((await SELF.fetch(new Request('https://pouch.test/', { headers: { 'cf-connecting-ip': attacker } }))).status).toBe(401);
+    }
+    const statuses: number[] = [];
+    for (let index = 0; index < 30; index++) {
+      statuses.push((await SELF.fetch(signIn(btoa(`admin:guess-${index}`), attacker))).status);
+    }
+    expect(statuses[0]).toBe(401);
+    expect(statuses.at(-1)).toBe(429);
+    // A correct guess must be indistinguishable while the client is blocked.
+    const blocked = await SELF.fetch(signIn(btoa(`${username}:${password}`), attacker));
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('retry-after')).toBe('60');
+    expect((await SELF.fetch(signIn(btoa(`${username}:${password}`), '192.0.2.11'))).status).toBe(200);
+  });
+
+  it('keeps working when the limiter is absent or failing', async () => {
+    const failing = { ...authEnv, AUTH_RATE_LIMITER: { limit: async () => { throw new Error('unavailable'); } } } as AppEnv;
+    for (const candidate of [authEnv, failing]) {
+      expect((await authenticate(signIn(btoa('admin:wrong'), '192.0.2.20'), candidate))?.status).toBe(401);
+    }
+  });
+
+  it('groups IPv6 clients by /64', () => {
+    const key = (ip: string) => clientRateLimitKey(new Request('https://x/', { headers: { 'cf-connecting-ip': ip } }));
+    expect(key('2001:db8:0:1::1')).toBe(key('2001:0DB8:0:1:ffff::2'));
+    expect(key('2001:db8:0:1::1')).not.toBe(key('2001:db8:0:2::1'));
+    expect(key('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(key('192.0.2.1')).toBe('192.0.2.1');
+  });
+});
+
 describe('CouchDB compatibility surface', () => {
+  it('returns 400 for malformed requests', async () => {
+    const name = databaseName('malformed');
+    expect((await couchFetch(`/${name}`, { method: 'PUT' })).status).toBe(201);
+    const bodies: Array<[string, string]> = [
+      ['_bulk_docs', '{}'], ['_bulk_docs', '{"docs":[null]}'], ['_bulk_get', '{}'], ['_bulk_get', '{"docs":[{}]}'],
+      ['_find', 'null'], ['_find', '{"selector":{},"fields":"a"}'], ['_find', '{"selector":{},"sort":[null]}'],
+      ['_find', '{"selector":{},"limit":-1}'], ['_revs_diff', '{"a":1}'], ['_changes', 'null'],
+      ['_all_docs', 'null'], ['_all_docs', '{"keys":1}'], ['_purge', '[]'], ['', 'null'],
+    ];
+    for (const [route, body] of bodies) {
+      const response = await couchFetch(`/${name}/${route}`, { method: 'POST', body });
+      expect([route, body, response.status]).toEqual([route, body, 400]);
+      expect(await response.json()).toMatchObject({ error: 'bad_request' });
+    }
+    expect((await couchFetch(`/${name}/doc`, { method: 'PUT', body: '[]' })).status).toBe(400);
+    for (const path of [`/${name}/_all_docs?key=notjson`, `/${name}/%zz`, '/%zz', '/_node/_local/_config/%zz']) {
+      expect([path, (await couchFetch(path)).status]).toEqual([path, 400]);
+    }
+  });
+
   it('requires credentials and exposes the CouchDB and LiveSync configuration probes', async () => {
     const denied = await SELF.fetch('https://pouch.test/');
     expect(denied.status).toBe(401);

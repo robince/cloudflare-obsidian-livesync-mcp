@@ -19,6 +19,13 @@
       }
     ]
   },
+  "ratelimits": [
+    {
+      "name": "OAUTH_RATE_LIMITER",
+      "namespace_id": "417305",
+      "simple": { "limit": 10, "period": 60 }
+    }
+  ],
   "vars": {
     "VAULT_DATABASE": "test-vault",
     "MCP_PUBLIC_BASE_URL": "https://mcp.test",

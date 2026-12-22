@@ -105,7 +105,7 @@ export class LiveSyncVault {
       let examined = 0;
       let lastId: string | undefined;
       for await (const file of commonlib.enumerate()) {
-        if (cursor && file.id <= cursor.id) continue;
+        if (cursor && compareDocumentIds(file.id, cursor.id) <= 0) continue;
         if (!isListed(file, prefix, profile.handleFilenameCaseSensitive)) continue;
         if (pathAccess(this.pathPolicy, file.path) === 'none') continue;
         if (page.length === limit || examined === VAULT_LIMITS.maxListLimit) {
@@ -288,10 +288,16 @@ export class LiveSyncVault {
     }
     let replacements = 0;
     const result = await this.transformMarkdown(parsed.data.path, parsed.data.expectedRevision, (content) => {
-      replacements = content.split(parsed.data.oldText).length - 1;
+      replacements = countOccurrences(content, parsed.data.oldText);
       if (replacements === 0) throw inputError('oldText was not found in the file.');
       if (!parsed.data.replaceAll && replacements !== 1) {
         throw inputError('oldText must match exactly once unless replaceAll is true.');
+      }
+      // Reject before joining: a small replacement repeated through a large note
+      // could otherwise allocate far beyond the Durable Object memory limit.
+      const size = utf8Bytes(content) + replacements * (utf8Bytes(parsed.data.newText) - utf8Bytes(parsed.data.oldText));
+      if (size > VAULT_LIMITS.maxWriteBytes) {
+        throw Object.assign(new Error('File exceeds the write size limit.'), { code: 'too_large' as const });
       }
       return content.split(parsed.data.oldText).join(parsed.data.newText);
     });
@@ -452,11 +458,33 @@ function isSafePrefix(prefix: string): boolean {
 }
 
 function isMarkdownPath(path: string): boolean {
-  return path.endsWith('.md') && isSafePrefix(path);
+  return path.toLowerCase().endsWith('.md') && isSafePrefix(path);
 }
 
 function isAttachmentPath(path: string): boolean {
   return path !== '' && !path.toLowerCase().endsWith('.md') && isSafePrefix(path);
+}
+
+/** Nonoverlapping matches, exactly as String.split counts them. */
+function countOccurrences(content: string, text: string): number {
+  let count = 0;
+  for (let at = content.indexOf(text); at !== -1; at = content.indexOf(text, at + text.length)) count++;
+  return count;
+}
+
+/** SQLite enumerates IDs in UTF-8 byte order. JavaScript's UTF-16 comparison
+ * places supplementary characters (such as emoji) before U+E000-U+FFFF. */
+function compareDocumentIds(left: string, right: string): number {
+  const length = Math.min(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const a = left.charCodeAt(index);
+    const b = right.charCodeAt(index);
+    if (a === b) continue;
+    const aSurrogate = a >= 0xd800 && a <= 0xdfff;
+    const bSurrogate = b >= 0xd800 && b <= 0xdfff;
+    return aSurrogate === bSurrogate ? a - b : aSurrogate ? 1 : -1;
+  }
+  return left.length - right.length;
 }
 
 function utf8Bytes(content: string): number {
