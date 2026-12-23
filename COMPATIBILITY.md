@@ -37,6 +37,11 @@ separate deployment where vaults need different trust boundaries. The MCP Worker
 forwarding the CouchDB password. Basic authentication is deliberately a single
 trust boundary across the deployment, not per-vault tenant authorization.
 
+Basic credentials may be encoded as UTF-8 or Latin-1. Repeated failed sign-ins
+from one address receive `429`; see [request rate limits](DEPLOY.md#request-rate-limits).
+Deleting a database also removes its derived search index. Repeating `DELETE` on
+a database deleted by an older version clears any index text left behind.
+
 ## Cloudflare constraints
 
 - A database is one SQLite-backed Durable Object. It therefore has the normal

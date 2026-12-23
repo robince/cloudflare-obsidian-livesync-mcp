@@ -316,7 +316,7 @@ export class CommonlibFacade {
       const stop: () => never = () => throwVaultError(changed
         ? reconciledConflict(path, versions) : livesyncConflict(path, versions));
       // No binary decoding policy and no unbounded Commonlib chunk hydration.
-      if (!path.endsWith('.md') || noteDatatype(observed) !== 'plain') stop();
+      if (!path.toLowerCase().endsWith('.md') || noteDatatype(observed) !== 'plain') stop();
       if (versions > 16) stop();
       try {
         // Validate every live leaf before asking Commonlib to classify a pair.

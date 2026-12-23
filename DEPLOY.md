@@ -40,6 +40,30 @@ an encrypted Worker secret, and prints the deployed `workers.dev` URL.
 You do not need to create a Cloudflare API token or copy an account ID, database
 ID, or Durable Object ID.
 
+### Request rate limits
+
+The templates include rate-limit bindings. Copy the matching `ratelimits`
+blocks into existing `wrangler.deploy.jsonc` files, including `env.dev`; the
+Workers still run without them, but unlimited.
+
+- `AUTH_RATE_LIMITER` (storage): 20 failed sign-ins per minute per client IP.
+  The client is then refused with `429` for a minute, even with the correct
+  password. Successful sync requests are not counted. Devices behind the same
+  address share this limit, so one device with an old password can briefly
+  block the others.
+- `OAUTH_RATE_LIMITER` (MCP): 10 `/authorize` and `/oauth/register` requests per
+  minute per client IP. Each can write to KV, whose daily quota is also needed
+  to issue and refresh tokens.
+
+`namespace_id` values must be unique per limiter within a Cloudflare account;
+change them if another Worker already uses the same number. Limits are
+approximate and apply per Cloudflare location. They slow a single source but do
+not stop a distributed or patient one from using up the free KV allowance.
+Still use a long random `COUCHDB_PASSWORD`.
+
+A zone's WAF rules do not cover the `workers.dev` address. If all clients use a
+custom domain, set `workers_dev` to `false` in the deployment copy.
+
 ## Deploy with the Cloudflare button
 
 The button deploys **only the storage Worker**, its SQLite Durable Object,

@@ -26,6 +26,8 @@ afterEach(() => {
 function workerFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set('host', 'mcp.test');
+  // Separate clients by default so unrelated tests never share a rate limit.
+  if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip', crypto.randomUUID());
   return SELF.fetch(input, { ...init, headers });
 }
 
@@ -141,6 +143,24 @@ async function mcpCall(accessToken: string, method: string, params: JsonObject):
 }
 
 describe('OAuth Worker boundary', () => {
+  it('rate-limits unauthenticated requests that write OAuth state, per client', async () => {
+    const attempt = (path: string, method: string, ip: string) => workerFetch(`${ORIGIN}${path}`, {
+      method, headers: { 'cf-connecting-ip': ip, 'content-type': 'application/json' }, ...(method === 'POST' ? { body: '{}' } : {}),
+    });
+    const statuses: number[] = [];
+    for (let index = 0; index < 12; index++) {
+      const response = await (index % 2 ? attempt('/authorize', 'GET', '192.0.2.1') : attempt('/oauth/register', 'POST', '192.0.2.1'));
+      statuses.push(response.status);
+      await response.body?.cancel();
+    }
+    expect(statuses.slice(0, 10)).not.toContain(429);
+    expect(statuses.slice(10)).toEqual([429, 429]);
+    // Other clients, and routes that existing sessions need, stay available.
+    expect((await attempt('/authorize', 'GET', '192.0.2.2')).status).not.toBe(429);
+    expect((await attempt('/oauth/token', 'POST', '192.0.2.1')).status).not.toBe(429);
+    expect((await attempt('/mcp', 'POST', '192.0.2.1')).status).toBe(401);
+  });
+
   it('publishes read-only scopes and enforces scope and consent CSRF policy', async () => {
     const metadata = await workerFetch(`${ORIGIN}/.well-known/oauth-authorization-server`);
     await expect(metadata.json()).resolves.toMatchObject({ scopes_supported: ['vault:read'] });

@@ -1,12 +1,9 @@
 import type PouchDB from 'pouchdb-core';
 import type { JsonObject } from './types';
-import { booleanParam } from './http';
+import { badRequest, booleanParam } from './http';
 import { matchesSelector, validateSelector } from './selector';
 
 const PAGE = 16;
-export function badRequest(message: string): Error {
-  return Object.assign(new Error(message), { status: 400, name: 'bad_request' });
-}
 
 export function changesLimit(url: URL): number | undefined {
   const value = url.searchParams.get('limit');

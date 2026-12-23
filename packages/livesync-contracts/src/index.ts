@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export * from './path-policy';
+export * from './rate-limit';
 
 /** Incremented whenever the semantic vault RPC wire contract changes. */
 export const CONTRACT_VERSION = 6 as const;

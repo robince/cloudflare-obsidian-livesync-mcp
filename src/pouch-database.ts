@@ -3,7 +3,7 @@ import { diagnostic, operationFor } from './diagnostics';
 import { exportTables, importTables, verifyBackup, readManifest, directory, prune } from './backup/storage';
 import { fail, DATABASE_NAME, TABLES } from './backup/format';
 import type { GetVaultFileOutlineRequest, GetVaultFileOutlineData } from '@cloudflare-obsidian-livesync/contracts';
-import { changesFeed, streamChanges, openRevisions, badRequest, readUpdateSequence } from './changes-feed';
+import { changesFeed, streamChanges, openRevisions, readUpdateSequence } from './changes-feed';
 import { chunkReferences } from './chunk-references';
 import { DurableObject } from 'cloudflare:workers';
 import cloudflareDOAdapter from '@robince/pouchdb-adapter-cloudflare-do';
@@ -34,7 +34,7 @@ import type {
   WriteVaultFileData,
 } from '@cloudflare-obsidian-livesync/contracts';
 
-import { booleanParam, couchError, json, jsonParam, pouchError, readJson } from './http';
+import { badRequest, booleanParam, couchError, decodePathPart, isJsonObject, json, jsonParam, pouchError, readJsonObject } from './http';
 import { matchesSelector, validateSelector } from './selector';
 import { createInProcessCouchFetch } from './livesync-vault/in-process-couch-fetch';
 import {
@@ -460,7 +460,7 @@ export class PouchDatabase extends DurableObject<Env> {
     if (!name) return completed(couchError(400, 'bad_request', 'database name is required'));
     try {
       if (this.meta('restore_state')) fail('Restore target unavailable', 503);
-      const parts = new URL(request.url).pathname.split('/').filter(Boolean).map(decodeURIComponent);
+      const parts = new URL(request.url).pathname.split('/').filter(Boolean).map(decodePathPart);
       const first = parts[0];
       const readPost = ['_changes', '_all_docs', '_bulk_get', '_revs_diff', '_find', '_index', '_ensure_full_commit'].includes(first ?? '');
       const mutate = !['GET', 'HEAD', 'OPTIONS'].includes(request.method) && !(request.method === 'POST' && readPost);
@@ -525,11 +525,15 @@ export class PouchDatabase extends DurableObject<Env> {
     }
     if (request.method === 'POST') {
       this.requireExists();
-      const document = await readJson<JsonObject>(request);
+      const document = await readJsonObject<JsonObject>(request);
       ensureDocumentSize(document);
       return json(await this.database(name).post(document), { status: 201 });
     }
     if (request.method === 'DELETE') {
+      // The derived index holds note text. Drop it first, and even when the
+      // database is already gone, so repeating DELETE clears older leftovers.
+      this.validateDatabaseIdentity(name);
+      this.search().dropIndex();
       if (!this.exists()) return couchError(404, 'not_found', 'Database does not exist.');
       await this.database(name).destroy();
       this.db = undefined;
@@ -541,14 +545,16 @@ export class PouchDatabase extends DurableObject<Env> {
 
   private async bulkDocsRoute(request: Request, db: AnyDatabase): Promise<Response> {
     if (request.method !== 'POST') return couchError(405, 'method_not_allowed', 'POST required');
-    const body = await readJson<{ docs: JsonObject[]; new_edits?: boolean }>(request);
+    const body = await readJsonObject<{ docs: JsonObject[]; new_edits?: boolean }>(request);
+    if (!Array.isArray(body.docs) || !body.docs.every(isJsonObject)) throw badRequest('docs must be an array of objects');
     for (const document of body.docs) ensureDocumentSize(document);
     const result = await db.bulkDocs(body.docs, { new_edits: body.new_edits !== false });
     return json(result, { status: 201 });
   }
 
   private async allDocsRoute(request: Request, url: URL, db: AnyDatabase): Promise<Response> {
-    const body = request.method === 'POST' ? await readJson<{ keys?: string[] }>(request) : {};
+    const body = request.method === 'POST' ? await readJsonObject<{ keys?: string[] }>(request) : {};
+    if (body.keys !== undefined && !Array.isArray(body.keys)) throw badRequest('keys must be an array');
     const options = {
       keys: body.keys,
       key: jsonParam(url, 'key'),
@@ -567,7 +573,10 @@ export class PouchDatabase extends DurableObject<Env> {
   }
 
   private async bulkGetRoute(request: Request, url: URL, db: AnyDatabase): Promise<Response> {
-    const body = await readJson<{ docs: Array<{ id: string; rev?: string }> }>(request);
+    const body = await readJsonObject<{ docs: Array<{ id: string; rev?: string }> }>(request);
+    if (!Array.isArray(body.docs) || !body.docs.every((doc) => isJsonObject(doc) && typeof doc.id === 'string')) {
+      throw badRequest('docs must be an array of objects with an id');
+    }
     return json(
       await db.bulkGet({
         docs: body.docs,
@@ -579,7 +588,10 @@ export class PouchDatabase extends DurableObject<Env> {
   }
 
   private async revsDiffRoute(request: Request, db: AnyDatabase): Promise<Response> {
-    const revisions = await readJson<Record<string, string[]>>(request);
+    const revisions = await readJsonObject<Record<string, string[]>>(request);
+    if (!Object.values(revisions).every((revs) => Array.isArray(revs) && revs.every((rev) => typeof rev === 'string'))) {
+      throw badRequest('Each document must map to an array of revision IDs');
+    }
     return json(await db.revsDiff(revisions));
   }
 
@@ -587,7 +599,7 @@ export class PouchDatabase extends DurableObject<Env> {
     const started = performance.now();
     const requestId = crypto.randomUUID();
     const longpoll = url.searchParams.get('feed') === 'longpoll';
-    const body = request.method === 'POST' ? await readJson<ChangesRequest>(request) : {};
+    const body = request.method === 'POST' ? await readJsonObject<ChangesRequest>(request) : {};
     const value = url.searchParams.get('since') ?? '0';
     if (value !== 'now' && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) throw badRequest('Invalid since sequence');
     const since = value === 'now' ? await readUpdateSequence(db, this.ctx.storage.sql) : Number(value);
@@ -614,7 +626,17 @@ export class PouchDatabase extends DurableObject<Env> {
   }
 
   private async findRoute(request: Request, db: AnyDatabase): Promise<Response> {
-    const body = await readJson<FindRequest>(request);
+    const body = await readJsonObject<FindRequest>(request);
+    if (body.fields !== undefined && (!Array.isArray(body.fields) || !body.fields.every((key) => typeof key === 'string'))) {
+      throw badRequest('fields must be an array of strings');
+    }
+    if (body.sort !== undefined && (!Array.isArray(body.sort)
+      || !body.sort.every((entry) => typeof entry === 'string' || (isJsonObject(entry) && Object.keys(entry).length === 1)))) {
+      throw badRequest('sort must be an array of field names or single-field objects');
+    }
+    for (const key of ['limit', 'skip'] as const) {
+      if (body[key] !== undefined && (!Number.isSafeInteger(body[key]) || body[key] < 0)) throw badRequest(`${key} must be a nonnegative integer`);
+    }
     validateSelector(body.selector ?? {});
     const all = await db.allDocs({ include_docs: true });
     let docs = all.rows
@@ -643,9 +665,8 @@ export class PouchDatabase extends DurableObject<Env> {
 
   private async purgeRoute(request: Request, db: AnyDatabase): Promise<Response> {
     if (request.method !== 'POST') return couchError(405, 'method_not_allowed', 'POST required');
-    const requested = await readJson<Record<string, string[]>>(request);
-    if (!requested || typeof requested !== 'object' || Array.isArray(requested)
-      || Object.entries(requested).length > 100 || Object.values(requested).some((revs) => !Array.isArray(revs) || revs.length > 100 || !revs.every((rev) => typeof rev === 'string'))) throw badRequest('Invalid purge batch');
+    const requested = await readJsonObject<Record<string, string[]>>(request);
+    if (Object.entries(requested).length > 100 || Object.values(requested).some((revs) => !Array.isArray(revs) || revs.length > 100 || !revs.every((rev) => typeof rev === 'string'))) throw badRequest('Invalid purge batch');
     if (this.activeSemanticWrites > 0) return couchError(409, 'maintenance_busy', 'An MCP write is in progress. Complete replication and pause writers before retrying cleanup.');
     this.maintenanceActive = true;
     try {
@@ -701,7 +722,7 @@ export class PouchDatabase extends DurableObject<Env> {
       return json(await db.get(id, options));
     }
     if (request.method === 'PUT') {
-      const doc = await readJson<JsonObject>(request);
+      const doc = await readJsonObject<JsonObject>(request);
       doc._id = id;
       ensureDocumentSize(doc);
       return json(await db.put(doc), { status: 201 });

@@ -108,6 +108,16 @@ export class LiveSyncSearch {
     });
   }
 
+  /** Remove every derived table, including its copy of note text. The next search rebuilds it. */
+  dropIndex(): void {
+    if (!this.hasSchema()) return;
+    this.dependencies.storage.transactionSync(() => {
+      for (const table of ['livesync_search_fts', 'livesync_search_documents', 'livesync_search_meta']) {
+        this.dependencies.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+      }
+    });
+  }
+
   private initializeSchema(): void {
     const sql = this.dependencies.storage.sql;
     sql.exec(`CREATE TABLE IF NOT EXISTS livesync_search_meta (

@@ -1,7 +1,7 @@
 import { diagnostic } from './diagnostics';
 import { backupRoute } from './backup/routes';
 import { authenticate } from './auth';
-import { couchError, json, readJson } from './http';
+import { couchError, decodePathPart, json, pouchError, readJson } from './http';
 import { PouchDatabase } from './pouch-database';
 import type { AppEnv } from './types';
 
@@ -31,8 +31,14 @@ export default {
         response = authFailure ?? (await routeAuthenticated(request, url, env));
       }
     } catch (error) {
-      diagnostic({ event: 'request_error', operation: 'request', outcome: 'exception', status: 500 });
-      response = couchError(500, 'internal_server_error', 'Internal server error.');
+      const status = (error as { status?: unknown } | null)?.status;
+      if (typeof status === 'number' && status >= 400 && status < 500) {
+        diagnostic({ event: 'request_error', operation: 'request', outcome: 'error', status });
+        response = pouchError(error);
+      } else {
+        diagnostic({ event: 'request_error', operation: 'request', outcome: 'exception', status: 500 });
+        response = couchError(500, 'internal_server_error', 'Internal server error.');
+      }
     }
     return withCors(response, env, origin);
   },
@@ -67,7 +73,7 @@ async function routeAuthenticated(request: Request, url: URL, env: AppEnv): Prom
   if (parts.length === 0 || parts[0].startsWith('_')) {
     return couchError(404, 'not_found', 'missing');
   }
-  const databaseName = decodeURIComponent(parts[0]);
+  const databaseName = decodePathPart(parts[0]);
   if (!DATABASE_NAME.test(databaseName)) {
     return couchError(400, 'illegal_database_name', 'Name must begin with a lowercase letter.');
   }
@@ -94,7 +100,7 @@ async function configurationRoute(request: Request, url: URL, env: AppEnv): Prom
     cors: { credentials: 'true', origins },
   };
   if (!suffix) return json(config, { headers: { server: 'CouchDB/3.3.3' } });
-  const [section, ...keyParts] = suffix.split('/').map(decodeURIComponent);
+  const [section, ...keyParts] = suffix.split('/').map(decodePathPart);
   const key = keyParts.join('/');
   if (request.method === 'GET') {
     const value = config[section]?.[key];

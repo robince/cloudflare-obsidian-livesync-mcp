@@ -97,6 +97,10 @@ Wrangler automatically creates and binds the `OAUTH_KV` namespace on the first
 deployment. The Worker also needs the cross-script `POUCH_DATABASES` Durable
 Object binding targeting the matching `obsidian-sync` Worker (or the configured dev storage name).
 
+The `OAUTH_RATE_LIMITER` binding limits unauthenticated authorization and client
+registration requests per client IP; excess requests receive `429`. See
+[request rate limits](../../DEPLOY.md#request-rate-limits).
+
 For a workers.dev deployment, reuse the account subdomain from the existing
 storage URL: `https://obsidian-mcp.<account-subdomain>.workers.dev`.
 Set the URL and register the GitHub OAuth app before deploying MCP.

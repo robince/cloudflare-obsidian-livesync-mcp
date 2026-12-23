@@ -1,3 +1,4 @@
+import { clientRateLimitKey } from '@cloudflare-obsidian-livesync/contracts';
 import { pathPolicyForEnv, PathPolicyConfigurationError } from './path-policy';
 import {
   AuthorizationError,
@@ -81,6 +82,21 @@ function providerFor(env: Env): OAuthProvider<Env> {
       resource_name: 'Obsidian LiveSync vault',
     },
   });
+}
+
+/** These unauthenticated requests each write to KV, whose daily quota is shared
+ * with token issue and refresh. Deployments without the binding keep working. */
+async function oauthRequestAllowed(request: Request, env: Env): Promise<boolean> {
+  const { pathname } = new URL(request.url);
+  const writes = (pathname === '/authorize' && request.method === 'GET')
+    || (pathname === '/oauth/register' && request.method === 'POST');
+  const limiter = env.OAUTH_RATE_LIMITER as RateLimit | undefined;
+  if (!writes || !limiter) return true;
+  try {
+    return (await limiter.limit({ key: clientRateLimitKey(request) })).success;
+  } catch {
+    return true;
+  }
 }
 
 async function handleAuthRequest(request: Request, env: OAuthEnv): Promise<Response> {
@@ -352,19 +368,26 @@ function escapeHtml(value: string): string {
 }
 
 export default {
-  fetch(request, env, ctx) {
+  async fetch(request, env, ctx) {
     try {
       if (!isCanonicalRequest(request, env)) {
-        return Promise.resolve(new Response('Invalid host.', { status: 400 }));
+        return new Response('Invalid host.', { status: 400 });
       }
       pathPolicyForEnv(env);
-      return providerFor(env).fetch(request, env, ctx);
+      const provider = providerFor(env);
+      if (!await oauthRequestAllowed(request, env)) {
+        return Response.json(
+          { error: 'temporarily_unavailable', error_description: 'Too many authorization requests. Retry in a minute.' },
+          { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } },
+        );
+      }
+      return await provider.fetch(request, env, ctx);
     } catch (error) {
       if (error instanceof PathPolicyConfigurationError) {
-        return Promise.resolve(new Response(error.message, { status: 500 }));
+        return new Response(error.message, { status: 500 });
       }
       if (error instanceof ConfigurationError) {
-        return Promise.resolve(new Response('MCP_PUBLIC_BASE_URL is invalid.', { status: 500 }));
+        return new Response('MCP_PUBLIC_BASE_URL is invalid.', { status: 500 });
       }
       throw error;
     }
