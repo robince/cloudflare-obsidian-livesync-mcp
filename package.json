@@ -101,5 +101,11 @@
   },
   "engines": {
     "node": "^22.18.0 || >=24.11.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261217.1": true,
+    "core-js-pure": false,
+    "fsevents": false
   }
 }
